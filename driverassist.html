@@ -198,7 +198,7 @@
 'use strict';
 /* ---------- Einstellungen ---------- */
 const CFG = {
-  limit: 1.6 * 9.81,     // m/s², ab ±1,6 G unangenehm (für 1,6 m/s² nur "* 9.81" löschen)
+  limit: 0.16 * 9.81,    // m/s², ab ±0,16 G (rund 1,6 m/s²) unangenehm
   dead: 0.15,            // m/s², darunter "gleichmäßig"
   logFrom: 0.5,          // m/s², ab hier wird ein Vorgang protokolliert
   logTo: 0.25,           // m/s², darunter gilt er als beendet
@@ -568,7 +568,7 @@ function showLog() {
   const make = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value; if (cls) el.className = cls; return el; };
   $('logtime').textContent = `${new Date(trip.start).toLocaleDateString('de-DE')}, ${clock(trip.start)} bis ${clock(trip.end)} Uhr (${mins(trip.end - trip.start)})` +
     (trip.pauses ? `. Aufzeichnung unterbrochen: ${mins(trip.pauses)}` : '');
-  $('loglimit').textContent = 'Ab ' + nf.format(CFG.limit / 9.81) + ' G';
+  $('loglimit').textContent = 'Ab ' + (CFG.limit / 9.81).toLocaleString('de-DE', { maximumFractionDigits: 2 }) + ' G';
   $('logsum').tBodies[0].replaceChildren(...[['Beschleunigen', 1], ['Bremsen', -1]].map(([name, sign]) => {
     const list = trip.events.filter(e => e.a * sign > 0), top = list.reduce((m, e) => Math.max(m, Math.abs(e.a)), 0);
     const tr = document.createElement('tr');
