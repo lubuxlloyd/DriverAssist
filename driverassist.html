@@ -88,7 +88,10 @@
   #track i.zero { width: 4px; margin-left: -2px; background: var(--fg); }
 
   /* 3 Abfahrten */
-  #deps { background: var(--panel); padding: 6px 20px calc(6px + env(safe-area-inset-bottom)) 14px; display: grid; grid-template-rows: 22px minmax(0, 1fr); }
+  #deps { background: var(--panel); padding: 6px 20px calc(6px + env(safe-area-inset-bottom)) 14px; display: grid; grid-template-rows: 22px minmax(0, 1fr) 48px; row-gap: 3px; }
+  #end { border: 2px solid var(--fg-soft); border-radius: 4px; background: none; color: var(--fg); font-size: 18px; font-weight: 700; }
+  #end.sure { background: var(--red); border-color: var(--red); color: #FFFFFF; }
+  #end:focus-visible { outline: 3px solid var(--fg); outline-offset: -6px; }
   .deps-head { display: flex; justify-content: space-between; font-size: 13px; line-height: 22px; font-weight: 600; color: var(--fg-soft); }
   #deplist { list-style: none; padding: 0; min-height: 0; overflow: hidden; display: grid; grid-auto-rows: minmax(0, 1fr); }
   #deplist li { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 17px; border-top: 1px solid var(--track); }
@@ -109,8 +112,24 @@
   .cover .grow { flex: 1; }
   .cover button { min-height: 60px; border-radius: 4px; font-size: 20px; font-weight: 700; flex: none; }
   .cover button:focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
-  #start { background: var(--red); color: #FFFFFF; border: 0; }
+  #start, #again { background: var(--red); color: #FFFFFF; border: 0; }
   #warn { font-weight: 700; }
+  /* Protokoll */
+  #log { gap: 14px; padding-left: 20px; padding-right: 20px; padding-top: calc(20px + env(safe-area-inset-top)); overflow: hidden; }
+  #log h1 { font-size: 28px; }
+  #logtime { font-size: 16px; color: var(--fg-soft); font-weight: 600; }
+  #logsum { width: 100%; border-collapse: collapse; font-size: 17px; font-variant-numeric: tabular-nums; }
+  #logsum th, #logsum td { white-space: nowrap; }
+  #logsum th { text-align: right; font-weight: 600; font-size: 14px; color: var(--fg-soft); padding-bottom: 4px; }
+  #logsum td { text-align: right; font-weight: 700; padding: 6px 0; border-top: 1px solid var(--track); }
+  #logsum td:first-child { text-align: left; }
+  #loglist { list-style: none; padding: 0; flex: 1; min-height: 0; overflow-y: auto; border-top: 2px solid var(--fg); }
+  #loglist li { display: grid; grid-template-columns: 74px minmax(0, 1fr) auto; column-gap: 8px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid var(--track); font-size: 17px; font-variant-numeric: tabular-nums; }
+  #loglist strong { white-space: nowrap; }
+  #loglist small { grid-column: 2 / 4; font-size: 14px; line-height: 1.35; color: var(--fg-soft); }
+  #loglist .over strong, #loglist .over em { color: var(--strong); }
+  #loglist em { font-style: normal; font-weight: 700; }
+  #loglist .note { display: block; }
   #rotate { display: none; z-index: 20; }
   @media (orientation: landscape) and (max-height: 520px) { #rotate { display: flex; } }
 </style>
@@ -151,6 +170,7 @@
   <section id="deps" aria-label="Live-Abfahrten der nächsten Haltestelle">
     <div class="deps-head"><span>Live-Abfahrten</span><span id="depinfo"></span></div>
     <ul id="deplist"></ul>
+    <button id="end" type="button">Beenden</button>
   </section>
 </main>
 
@@ -163,6 +183,14 @@
   <button id="start" type="button">Starten</button>
 </div>
 
+<div class="cover" id="log" hidden>
+  <h1>Fahrtprotokoll</h1>
+  <p id="logtime"></p>
+  <table id="logsum"><thead><tr><th></th><th>Anzahl</th><th>Max. m/s²</th><th id="loglimit"></th></tr></thead><tbody></tbody></table>
+  <ul id="loglist" tabindex="0" aria-label="Alle Vorkommnisse"></ul>
+  <button id="again" type="button">Neue Fahrt</button>
+</div>
+
 <div class="cover" id="rotate"><h1>Bitte hochkant drehen</h1><p>Die Anzeige ist für das Hochformat ausgelegt.</p></div>
 
 <script>
@@ -171,6 +199,9 @@
 const CFG = {
   limit: 1.6 * 9.81,     // m/s², ab ±1,6 G unangenehm (für 1,6 m/s² nur "* 9.81" löschen)
   dead: 0.15,            // m/s², darunter "gleichmäßig"
+  logFrom: 0.5,          // m/s², ab hier wird ein Vorgang protokolliert
+  logTo: 0.25,           // m/s², darunter gilt er als beendet
+  logMin: 700,           // ms, kürzere Vorgänge zählen nur ab dem Grenzwert
   smooth: 0.35,          // s, Glättung gegen Vibrationen
   minHeadingSpeed: 1.5,  // m/s, darunter bleibt die Kartendrehung stehen
   gpsTimeout: 5000,      // ms ohne Position, dann gilt GPS als verloren
@@ -452,7 +483,8 @@ function updateDepartures(now, live) {
    abgewandte Seite; eine seitlich gedrehte Halterung wird durch Vergleich mit
    den Tempoänderungen aus dem GPS während der Fahrt automatisch ausgeglichen. */
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const M = { g: null, t: 0, bias: [0, 0], sum: [0, 0], n: 0, corr: [0, 0], w: 0, yaw: 0 };
+const freshMotion = () => ({ g: null, t: 0, bias: [0, 0], sum: [0, 0], n: 0, corr: [0, 0], w: 0, yaw: 0 });
+const M = freshMotion();
 const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 
 function onMotion(e) {
@@ -490,6 +522,7 @@ function feedMotion(total, lin, now) {
 
   const a = h[0] * Math.cos(M.yaw) + h[1] * Math.sin(M.yaw);
   S.acc += (a - S.acc) * (1 - Math.exp(-dt / CFG.smooth));
+  logMotion(now, S.motionAt && now - S.motionAt > 3000);
   S.motionAt = now;
 }
 function calibrate(v0, v1, dt, turned) {
@@ -501,6 +534,54 @@ function calibrate(v0, v1, dt, turned) {
   M.corr = M.corr.map((c, j) => c * .99 + ag * m[j]); M.w = M.w * .99 + ag * ag;
   const q = Math.hypot(...M.corr) / M.w, yaw = Math.atan2(M.corr[1], M.corr[0]);
   if (M.w > 5 && q > .5 && q < 1.5 && Math.abs(yaw) < 70 * RAD) M.yaw = yaw;
+}
+
+/* ---------- Protokoll ----------
+   Hält jeden Beschleunigungs- und Bremsvorgang mit Spitzenwert fest. Es bleibt
+   im Speicher dieses Browser-Tabs (übersteht ein Neuladen) und wird nicht versendet. */
+let trip = null, open = null;            // trip: { start, end, sensor, pauses, events }, open: laufender Vorgang
+const saveTrip = () => { try { trip ? sessionStorage.setItem('trip-v1', JSON.stringify(trip)) : sessionStorage.removeItem('trip-v1'); } catch (e) { /* Speicher gesperrt */ } };
+
+function logMotion(now, gap) {
+  if (!trip || !S.running) return;
+  if (!trip.sensor) { trip.sensor = true; saveTrip(); }
+  if (gap) { closeEvent(); trip.pauses += now - S.motionAt; saveTrip(); } // Handy war gesperrt oder App im Hintergrund
+  if (open && S.acc * open.sign < CFG.logTo) closeEvent();
+  if (!open && Math.abs(S.acc) >= CFG.logFrom)
+    open = { t: Date.now(), from: now, sign: Math.sign(S.acc), peak: 0, v: speedNow(now), stop: next && S.headingKnown ? next.name : '' };
+  if (open) { open.last = now; open.peak = Math.max(open.peak, Math.abs(S.acc)); }
+}
+const speedNow = now => S.speed !== null && now - S.fixAt < CFG.gpsTimeout ? S.speed : null;
+function closeEvent() {
+  const o = open; open = null;
+  if (!o) return;
+  const ms = o.last - o.from, v = speedNow(o.last), over = o.peak >= CFG.limit;
+  if (!over && (ms < CFG.logMin || (o.v !== null && v !== null && o.v < .5 && v < .5))) return; // Ruck oder Handy im Stand bewegt
+  trip.events.push({ t: o.t, a: o.sign * o.peak, ms, v: o.v, stop: o.stop, over });
+  saveTrip();
+}
+function showLog() {
+  const clock = (t, sec) => new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', ...(sec && { second: '2-digit' }) });
+  const mins = ms => { const m = Math.round(ms / 60000); return m < 1 ? 'unter 1 min' : m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + m % 60 + ' min'; };
+  const signed = a => (a < 0 ? '−' : '+') + nf.format(Math.abs(a)) + ' m/s²';
+  const make = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value; if (cls) el.className = cls; return el; };
+  $('logtime').textContent = `${new Date(trip.start).toLocaleDateString('de-DE')}, ${clock(trip.start)} bis ${clock(trip.end)} Uhr (${mins(trip.end - trip.start)})` +
+    (trip.pauses ? `. Aufzeichnung unterbrochen: ${mins(trip.pauses)}` : '');
+  $('loglimit').textContent = 'Ab ' + nf.format(CFG.limit / 9.81) + ' G';
+  $('logsum').tBodies[0].replaceChildren(...[['Beschleunigen', 1], ['Bremsen', -1]].map(([name, sign]) => {
+    const list = trip.events.filter(e => e.a * sign > 0), top = list.reduce((m, e) => Math.max(m, Math.abs(e.a)), 0);
+    const tr = document.createElement('tr');
+    tr.append(make('td', name), make('td', list.length), make('td', list.length ? signed(top * sign).replace(' m/s²', '') : '––'), make('td', list.filter(e => e.over).length));
+    return tr;
+  }));
+  $('loglist').replaceChildren(...(trip.events.length ? trip.events.map(e => {
+    const li = document.createElement('li'), info = document.createElement('small');
+    if (e.over) { li.className = 'over'; info.append(make('em', 'Unangenehm'), ', '); }
+    info.append([nf.format(e.ms / 1000) + ' s lang', e.v !== null && 'bei ' + Math.round(e.v * 3.6) + ' km/h', e.stop && 'vor ' + e.stop].filter(Boolean).join(', '));
+    li.append(make('span', clock(e.t, true)), make('span', e.a < 0 ? 'Bremsen' : 'Beschleunigen'), make('strong', signed(e.a)), info);
+    return li;
+  }) : [make('li', trip.sensor ? 'Keine Vorkommnisse aufgezeichnet.' : 'Der Bewegungssensor hat keine Daten geliefert. Es wurde nichts aufgezeichnet.', 'note')]));
+  show($('log'), true); $('loglist').scrollTop = 0;
 }
 
 /* ---------- Anzeige ---------- */
@@ -544,28 +625,68 @@ function render(now) {
 requestAnimationFrame(render);
 
 /* ---------- Start ---------- */
+let wake = null, watchId = null;
 async function keepAwake() {
-  try { if (S.running && document.visibilityState === 'visible') await navigator.wakeLock.request('screen'); } catch (e) { /* nicht unterstützt */ }
+  try {
+    if (!S.running || document.visibilityState !== 'visible') return;
+    const lock = await navigator.wakeLock.request('screen');
+    if (S.running) wake = lock; else lock.release();
+  } catch (e) { /* nicht unterstützt */ }
 }
 document.addEventListener('visibilitychange', keepAwake);
 
-function begin() { S.running = true; S.startAt = performance.now(); show($('intro'), false); initMap(); loadStops(); keepAwake(); }
+let stopsStarted = false;
+function begin() {
+  if (!trip) trip = { start: Date.now(), end: 0, sensor: false, pauses: 0, events: [] };
+  saveTrip();
+  S.running = true; S.startAt = performance.now();
+  show($('intro'), false); show($('log'), false); initMap(); keepAwake();
+  if (!stopsStarted) { stopsStarted = true; loadStops(); }
+}
+function finish() {
+  closeEvent();
+  S.running = false; trip.end = Date.now(); saveTrip();
+  removeEventListener('devicemotion', onMotion);
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  if (wake) wake.release().catch(() => {});
+  if (D.busy) D.busy.abort();
+  wake = watchId = null;
+  // Messwerte zurücksetzen, damit eine neue Fahrt frisch beginnt
+  Object.assign(S, { fix: null, fixAt: 0, speed: null, heading: 0, headingKnown: false, gpsError: '', motionAt: 0, motionError: '', acc: 0 });
+  Object.assign(M, freshMotion());
+  next = passed = anchor = null;
+  if (map && map.getLayer('stop-next')) map.setFilter('stop-next', ['==', ['get', 'id'], '']);
+  showLog();
+}
+let sureTimer = 0;
+function resetEnd() { clearTimeout(sureTimer); $('end').classList.remove('sure'); $('end').textContent = 'Beenden'; }
+$('end').onclick = () => {               // zweites Tippen nötig, damit ein Versehen die Fahrt nicht beendet
+  if ($('end').classList.contains('sure')) { resetEnd(); finish(); return; }
+  $('end').classList.add('sure'); $('end').textContent = 'Zum Beenden erneut tippen';
+  sureTimer = setTimeout(resetEnd, 4000);
+};
 
 if (!window.isSecureContext) {
   $('warn').textContent = 'Diese Seite läuft ohne HTTPS. Standort und Sensoren sind deshalb vom Browser gesperrt.';
   show($('warn'), true);
 }
-$('start').onclick = async () => {
-  $('start').disabled = true;
+async function startTrip() {
+  $('start').disabled = $('again').disabled = true;
   try {                                  // iOS verlangt die Abfrage direkt im Tipp-Ereignis
     if (window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function' &&
         await DeviceMotionEvent.requestPermission() !== 'granted') S.motionError = 'Sensor nicht erlaubt';
   } catch (e) { S.motionError = 'Sensor nicht erlaubt'; }
   addEventListener('devicemotion', onMotion);
   begin();
-  if (navigator.geolocation) navigator.geolocation.watchPosition(onPosition, onPositionError, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+  $('start').disabled = $('again').disabled = false;
+  if (navigator.geolocation) watchId = navigator.geolocation.watchPosition(onPosition, onPositionError, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
   else S.gpsError = 'Dieser Browser liefert keinen Standort.';
-};
+}
+$('start').onclick = startTrip;
+$('again').onclick = () => { trip = null; startTrip(); };
+try { trip = JSON.parse(sessionStorage.getItem('trip-v1')); } catch (e) { /* kein gespeichertes Protokoll */ }
+if (trip && trip.end) { show($('intro'), false); showLog(); }
+else if (trip) $('start').textContent = 'Fahrt fortsetzen'; // Seite wurde während der Fahrt neu geladen
 
 /* Karte nachladen, sobald die Bibliothek da ist */
 function loadMapLibrary() {
