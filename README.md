@@ -1,2 +1,2 @@
 # DriverAssist
-Fahrassistent für Basfahrer*innen in Münster
+Fahrassistent für Busfahrer*innen in Münster
