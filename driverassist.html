@@ -67,6 +67,7 @@
   #mapwrap { background: var(--map-bg); }
   #map { position: absolute; inset: 0; }
   [data-theme="night"] #map canvas { filter: brightness(2.4); } /* Straßen im dunklen Kartenstil sichtbar machen */
+  #arrow[hidden] { display: none; } /* SVG beachtet hidden nicht von selbst */
   #arrow { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; transform: translate(-50%, -50%);
     filter: drop-shadow(0 1px 3px rgba(0,0,0,.45)); pointer-events: none; }
   #mapmsg { position: absolute; left: 12px; right: 12px; top: 12px; padding: 12px 14px; border-radius: 4px;
