@@ -118,6 +118,7 @@
   /* Protokoll */
   #log { gap: 14px; padding-left: 20px; padding-right: 20px; padding-top: calc(20px + env(safe-area-inset-top)); overflow: hidden; }
   #log h1 { font-size: 28px; }
+  #loglimit { font-size: 17px; font-weight: 700; }
   #logtime { font-size: 16px; color: var(--fg-soft); font-weight: 600; }
   #logsum { width: 100%; border-collapse: collapse; font-size: 17px; font-variant-numeric: tabular-nums; }
   #logsum th, #logsum td { white-space: nowrap; }
@@ -128,8 +129,6 @@
   #loglist li { display: grid; grid-template-columns: 74px minmax(0, 1fr) auto; column-gap: 8px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid var(--track); font-size: 17px; font-variant-numeric: tabular-nums; }
   #loglist strong { white-space: nowrap; }
   #loglist small { grid-column: 2 / 4; font-size: 14px; line-height: 1.35; color: var(--fg-soft); }
-  #loglist .over strong, #loglist .over em { color: var(--strong); }
-  #loglist em { font-style: normal; font-weight: 700; }
   #loglist .note { display: block; }
   #rotate { display: none; z-index: 20; }
   @media (orientation: landscape) and (max-height: 520px) { #rotate { display: flex; } }
@@ -187,8 +186,9 @@
 <div class="cover" id="log" hidden>
   <h1>Fahrtprotokoll</h1>
   <p id="logtime"></p>
-  <table id="logsum"><thead><tr><th></th><th>Anzahl</th><th>Max. m/s²</th><th id="loglimit"></th></tr></thead><tbody></tbody></table>
-  <ul id="loglist" tabindex="0" aria-label="Alle Vorkommnisse"></ul>
+  <p id="loglimit"></p>
+  <table id="logsum"><thead><tr><th></th><th>Anzahl</th><th>Stärkster Wert</th></tr></thead><tbody></tbody></table>
+  <ul id="loglist" tabindex="0" aria-label="Unangenehme Situationen"></ul>
   <button id="again" type="button">Neue Fahrt</button>
 </div>
 
@@ -200,9 +200,8 @@
 const CFG = {
   limit: 0.16 * 9.81,    // m/s², ab ±0,16 G (rund 1,6 m/s²) unangenehm
   dead: 0.15,            // m/s², darunter "gleichmäßig"
-  logFrom: 0.5,          // m/s², ab hier wird ein Vorgang protokolliert
+  logFrom: 0.5,          // m/s², ab hier beginnt ein Vorgang; ins Protokoll kommt er nur ab "limit"
   logTo: 0.25,           // m/s², darunter gilt er als beendet
-  logMin: 700,           // ms, kürzere Vorgänge zählen nur ab dem Grenzwert
   smooth: 0.35,          // s, Glättung gegen Vibrationen
   minHeadingSpeed: 1.5,  // m/s, darunter bleibt die Kartendrehung stehen
   gpsTimeout: 5000,      // ms ohne Position, dann gilt GPS als verloren
@@ -538,15 +537,17 @@ function calibrate(v0, v1, dt, turned) {
 }
 
 /* ---------- Protokoll ----------
-   Hält jeden Beschleunigungs- und Bremsvorgang mit Spitzenwert fest. Es bleibt
+   Hält unangenehme Beschleunigungs- und Bremsvorgänge (ab CFG.limit) fest. Es bleibt
    im Speicher dieses Browser-Tabs (übersteht ein Neuladen) und wird nicht versendet. */
-let trip = null, open = null;            // trip: { start, end, sensor, pauses, events }, open: laufender Vorgang
-const saveTrip = () => { try { trip ? sessionStorage.setItem('trip-v1', JSON.stringify(trip)) : sessionStorage.removeItem('trip-v1'); } catch (e) { /* Speicher gesperrt */ } };
+let trip = null, open = null, waiting = null;            // trip: { start, end, sensor, pauses, events }, open: laufender Vorgang
+const saveTrip = () => { try { trip ? sessionStorage.setItem('trip-v2', JSON.stringify(trip)) : sessionStorage.removeItem('trip-v2'); } catch (e) { /* Speicher gesperrt */ } };
 
 function logMotion(now, gap) {
   if (!trip || !S.running) return;
   if (!trip.sensor) { trip.sensor = true; saveTrip(); }
   if (gap) { closeEvent(); trip.pauses += now - S.motionAt; saveTrip(); } // Handy war gesperrt oder App im Hintergrund
+  if (waiting && speedNow(now) >= .5) { record(waiting.e); waiting = null; }
+  if (waiting && now > waiting.until) waiting = null;
   if (open && S.acc * open.sign < CFG.logTo) closeEvent();
   if (!open && Math.abs(S.acc) >= CFG.logFrom)
     open = { t: Date.now(), from: now, sign: Math.sign(S.acc), peak: 0, v: speedNow(now), stop: next && S.headingKnown ? next.name : '' };
@@ -556,11 +557,13 @@ const speedNow = now => S.speed !== null && now - S.fixAt < CFG.gpsTimeout ? S.s
 function closeEvent() {
   const o = open; open = null;
   if (!o) return;
-  const ms = o.last - o.from, v = speedNow(o.last), over = o.peak >= CFG.limit;
-  if (!over && (ms < CFG.logMin || (o.v !== null && v !== null && o.v < .5 && v < .5))) return; // Ruck oder Handy im Stand bewegt
-  trip.events.push({ t: o.t, a: o.sign * o.peak, ms, v: o.v, stop: o.stop, over });
-  saveTrip();
+  if (o.peak < CFG.limit) return;
+  const e = { t: o.t, a: o.sign * o.peak, ms: o.last - o.from, v: o.v, stop: o.stop }, v = speedNow(o.last);
+  // Im Stand: GPS hinkt nach, daher kurz warten, ob der Bus wirklich anfährt oder nur das Handy bewegt wurde
+  if (o.v !== null && v !== null && o.v < .5 && v < .5) waiting = { e, until: o.last + 3000 };
+  else record(e);
 }
+function record(e) { trip.events.push(e); trip.events.sort((x, y) => x.t - y.t); saveTrip(); }
 function showLog() {
   const clock = (t, sec) => new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', ...(sec && { second: '2-digit' }) });
   const mins = ms => { const m = Math.round(ms / 60000); return m < 1 ? 'unter 1 min' : m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + m % 60 + ' min'; };
@@ -568,20 +571,19 @@ function showLog() {
   const make = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value; if (cls) el.className = cls; return el; };
   $('logtime').textContent = `${new Date(trip.start).toLocaleDateString('de-DE')}, ${clock(trip.start)} bis ${clock(trip.end)} Uhr (${mins(trip.end - trip.start)})` +
     (trip.pauses ? `. Aufzeichnung unterbrochen: ${mins(trip.pauses)}` : '');
-  $('loglimit').textContent = 'Ab ' + (CFG.limit / 9.81).toLocaleString('de-DE', { maximumFractionDigits: 2 }) + ' G';
+  $('loglimit').textContent = `Unangenehme Situationen ab ${(CFG.limit / 9.81).toLocaleString('de-DE', { maximumFractionDigits: 2 })} G`;
   $('logsum').tBodies[0].replaceChildren(...[['Beschleunigen', 1], ['Bremsen', -1]].map(([name, sign]) => {
     const list = trip.events.filter(e => e.a * sign > 0), top = list.reduce((m, e) => Math.max(m, Math.abs(e.a)), 0);
     const tr = document.createElement('tr');
-    tr.append(make('td', name), make('td', list.length), make('td', list.length ? signed(top * sign).replace(' m/s²', '') : '––'), make('td', list.filter(e => e.over).length));
+    tr.append(make('td', name), make('td', list.length), make('td', list.length ? signed(top * sign) : '––'));
     return tr;
   }));
   $('loglist').replaceChildren(...(trip.events.length ? trip.events.map(e => {
     const li = document.createElement('li'), info = document.createElement('small');
-    if (e.over) { li.className = 'over'; info.append(make('em', 'Unangenehm'), ', '); }
     info.append([nf.format(e.ms / 1000) + ' s lang', e.v !== null && 'bei ' + Math.round(e.v * 3.6) + ' km/h', e.stop && 'vor ' + e.stop].filter(Boolean).join(', '));
     li.append(make('span', clock(e.t, true)), make('span', e.a < 0 ? 'Bremsen' : 'Beschleunigen'), make('strong', signed(e.a)), info);
     return li;
-  }) : [make('li', trip.sensor ? 'Keine Vorkommnisse aufgezeichnet.' : 'Der Bewegungssensor hat keine Daten geliefert. Es wurde nichts aufgezeichnet.', 'note')]));
+  }) : [make('li', trip.sensor ? 'Keine unangenehmen Situationen aufgezeichnet.' : 'Der Bewegungssensor hat keine Daten geliefert. Es wurde nichts aufgezeichnet.', 'note')]));
   show($('log'), true); $('loglist').scrollTop = 0;
 }
 
@@ -645,7 +647,7 @@ function begin() {
   if (!stopsStarted) { stopsStarted = true; loadStops(); }
 }
 function finish() {
-  closeEvent();
+  closeEvent(); waiting = null;
   S.running = false; trip.end = Date.now(); saveTrip();
   removeEventListener('devicemotion', onMotion);
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
@@ -685,7 +687,7 @@ async function startTrip() {
 }
 $('start').onclick = startTrip;
 $('again').onclick = () => { trip = null; startTrip(); };
-try { trip = JSON.parse(sessionStorage.getItem('trip-v1')); } catch (e) { /* kein gespeichertes Protokoll */ }
+try { trip = JSON.parse(sessionStorage.getItem('trip-v2')); } catch (e) { /* kein gespeichertes Protokoll */ }
 if (trip && trip.end) { show($('intro'), false); showLog(); }
 else if (trip) $('start').textContent = 'Fahrt fortsetzen'; // Seite wurde während der Fahrt neu geladen
 
