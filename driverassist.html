@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="de" data-theme="day">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#EC0016">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Fahrassistent">
+<title>Fahrassistent Bus Münster</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<style>
+  :root {
+    --red: #EC0016;
+    --speed-bg: #EC0016;
+    --speed-fg: #FFFFFF;
+    --panel: #FFFFFF;
+    --fg: #282D37;
+    --fg-soft: #51565F;
+    --track: #D7DCE1;
+    --map-bg: #F0F3F5;
+    --ok: #408335;
+    --strong: #EC0016;
+  }
+  [data-theme="night"] {
+    --speed-bg: #131821;
+    --speed-fg: #F0F3F5;
+    --panel: #131821;
+    --fg: #F0F3F5;
+    --fg-soft: #AFB4BB;
+    --track: #3C414B;
+    --map-bg: #1E232D;
+    --ok: #63A615;
+    --strong: #FF3347;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+  body {
+    background: var(--panel); color: var(--fg);
+    font-family: "DB Screen Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button { font: inherit; cursor: pointer; }
+
+  /* Karte und Abfahrten je ein Drittel; die Haltestellenzeile geht vom oberen Bereich ab */
+  #app { height: 100vh; height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr) 33.333% 68px 33.333%; }
+  #app section, #top { min-width: 0; min-height: 0; overflow: hidden; position: relative; }
+
+  /* 1 Geschwindigkeit und Beschleunigung nebeneinander */
+  #top { display: grid; grid-template-columns: 1fr 1fr; }
+  [data-theme="night"] #top { border-bottom: 5px solid var(--red); }
+  #speed, #accel { padding: calc(10px + env(safe-area-inset-top)) 14px 12px; display: grid; grid-template-rows: 22px minmax(0, 1fr); }
+  #speed { background: var(--speed-bg); color: var(--speed-fg); }
+  #accel { background: var(--panel); }
+  [data-theme="night"] #accel { border-left: 2px solid var(--track); }
+  .head { font-size: 16px; line-height: 22px; font-weight: 600; white-space: nowrap; }
+  .box { container-type: size; display: flex; flex-direction: column; justify-content: space-evenly; }
+  .box strong { line-height: 1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  #v { font-size: min(74cqh, 56cqw); }
+  #a { font-size: min(50cqh, 37cqw); }
+  .unit { display: flex; justify-content: space-between; font-size: 16px; line-height: 1.2; font-weight: 600; }
+  #accel .unit { color: var(--fg-soft); }
+  #over { color: var(--strong); font-weight: 700; }
+
+  /* 2 Karte */
+  #mapwrap { background: var(--map-bg); }
+  #map { position: absolute; inset: 0; }
+  [data-theme="night"] #map canvas { filter: brightness(2.4); } /* Straßen im dunklen Kartenstil sichtbar machen */
+  #arrow { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; transform: translate(-50%, -50%);
+    filter: drop-shadow(0 1px 3px rgba(0,0,0,.45)); pointer-events: none; }
+  #mapmsg { position: absolute; left: 12px; right: 12px; top: 12px; padding: 12px 14px; border-radius: 4px;
+    background: var(--panel); color: var(--fg); font-size: 16px; line-height: 1.35; font-weight: 600; }
+  #attr { position: absolute; right: 0; bottom: 0; padding: 2px 6px; font-size: 10px; white-space: nowrap; background: var(--panel); color: var(--fg-soft); opacity: .88; }
+  #attr a { color: inherit; text-decoration: none; }
+
+  /* Nächste Haltestelle */
+  #stop { background: var(--panel); border-bottom: 2px solid var(--track); padding: 0 20px 0 14px; display: flex; align-items: center; gap: 12px; }
+  #stop svg { width: 40px; height: 40px; flex: none; }
+  .stop-text { flex: 1; min-width: 0; }
+  .stop-text small { display: block; font-size: 13px; font-weight: 600; line-height: 1.3; color: var(--fg-soft); }
+  #stopname { display: block; font-size: 23px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #stopdist { flex: none; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  #track { position: relative; height: min(18cqh, 28px); flex: none; background: var(--track); border-radius: 4px; overflow: hidden; }
+  #fill { position: absolute; left: 50%; top: 0; bottom: 0; width: 50%; transform-origin: 0 50%; transform: scaleX(0); background: var(--ok); }
+  #track i { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--panel); }
+  #track i.zero { width: 4px; margin-left: -2px; background: var(--fg); }
+
+  /* 3 Abfahrten */
+  #deps { background: var(--panel); padding: 6px 20px calc(6px + env(safe-area-inset-bottom)) 14px; display: grid; grid-template-rows: 22px minmax(0, 1fr); }
+  .deps-head { display: flex; justify-content: space-between; font-size: 13px; line-height: 22px; font-weight: 600; color: var(--fg-soft); }
+  #deplist { list-style: none; padding: 0; min-height: 0; overflow: hidden; display: grid; grid-auto-rows: minmax(0, 1fr); }
+  #deplist li { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 17px; border-top: 1px solid var(--track); }
+  #deplist li.note { font-weight: 600; font-size: 18px; }
+  .line { flex: none; width: 46px; text-align: center; font-size: 17px; line-height: 28px; font-weight: 700; border-radius: 4px; background: var(--red); color: #FFFFFF; }
+  .dest { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+  .bay { flex: none; width: 20px; text-align: center; font-size: 14px; font-weight: 600; color: var(--fg-soft); }
+  .late { flex: none; width: 26px; text-align: right; font-size: 14px; font-weight: 600; color: var(--fg-soft); }
+  .due { flex: none; min-width: 54px; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  /* Start und Hinweis */
+  .cover { position: fixed; inset: 0; z-index: 10; background: var(--panel); color: var(--fg);
+    padding: calc(32px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; gap: 16px; overflow: auto; border-top: 12px solid var(--red); }
+  .cover[hidden] { display: none; }
+  .cover h1 { font-size: 34px; line-height: 1.1; letter-spacing: -.02em; }
+  .cover p { font-size: 18px; line-height: 1.45; max-width: 34em; }
+  .cover .grow { flex: 1; }
+  .cover button { min-height: 60px; border-radius: 4px; font-size: 20px; font-weight: 700; flex: none; }
+  .cover button:focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
+  #start { background: var(--red); color: #FFFFFF; border: 0; }
+  #warn { font-weight: 700; }
+  #rotate { display: none; z-index: 20; }
+  @media (orientation: landscape) and (max-height: 520px) { #rotate { display: flex; } }
+</style>
+</head>
+<body>
+
+<main id="app">
+  <div id="top">
+    <section id="speed" aria-label="Geschwindigkeit">
+      <div class="head" id="gps">GPS aus</div>
+      <div class="box"><strong id="v">––</strong><div class="unit">km/h</div></div>
+    </section>
+    <section id="accel" aria-label="Beschleunigung und Verzögerung">
+      <div class="head" id="word">Sensor aus</div>
+      <div class="box">
+        <strong id="a">––</strong>
+        <div class="unit"><span>m/s²</span><span id="over"></span></div>
+        <div id="track"><div id="fill"></div></div>
+      </div>
+    </section>
+  </div>
+
+  <section id="mapwrap" aria-label="Karte in Fahrtrichtung">
+    <div id="map"></div>
+    <svg id="arrow" viewBox="0 0 52 52" aria-hidden="true" hidden>
+      <path d="M26 4 44 45 26 36 8 45Z" fill="#EC0016" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"/>
+    </svg>
+    <div id="mapmsg" role="status">Position wird gesucht …</div>
+    <div id="attr"><a href="https://openfreemap.org">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/">OpenMapTiles</a> <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>, Stadtwerke Münster</div>
+  </section>
+
+  <section id="stop" aria-label="Nächste Haltestelle in Fahrtrichtung">
+    <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="17.5" fill="#FFD800" stroke="#006A4E" stroke-width="4"/><path d="M14 11v18M26 11v18M14 20h12" stroke="#006A4E" stroke-width="4.5" fill="none"/></svg>
+    <div class="stop-text"><small id="stoplabel">Nächste Haltestelle</small><strong id="stopname">––</strong></div>
+    <span id="stopdist"></span>
+  </section>
+
+  <section id="deps" aria-label="Live-Abfahrten der nächsten Haltestelle">
+    <div class="deps-head"><span>Live-Abfahrten</span><span id="depinfo"></span></div>
+    <ul id="deplist"></ul>
+  </section>
+</main>
+
+<div class="cover" id="intro">
+  <h1>Fahrassistent Bus&nbsp;Münster</h1>
+  <p>Handy hochkant in die Halterung setzen, Display zum Fahrerplatz. Danach Standort und Bewegungssensoren erlauben.</p>
+  <p>Nur im Stand bedienen. Maßgeblich bleibt immer der Tacho im Fahrzeug.</p>
+  <p id="warn" hidden></p>
+  <div class="grow"></div>
+  <button id="start" type="button">Starten</button>
+</div>
+
+<div class="cover" id="rotate"><h1>Bitte hochkant drehen</h1><p>Die Anzeige ist für das Hochformat ausgelegt.</p></div>
+
+<script>
+'use strict';
+/* ---------- Einstellungen ---------- */
+const CFG = {
+  limit: 1.6 * 9.81,     // m/s², ab ±1,6 G unangenehm (für 1,6 m/s² nur "* 9.81" löschen)
+  dead: 0.15,            // m/s², darunter "gleichmäßig"
+  smooth: 0.35,          // s, Glättung gegen Vibrationen
+  minHeadingSpeed: 1.5,  // m/s, darunter bleibt die Kartendrehung stehen
+  gpsTimeout: 5000,      // ms ohne Position, dann gilt GPS als verloren
+  center: [7.6261, 51.9607],
+  stopsUrl: 'https://rest.busradar.conterra.de/prod/haltestellen', // offene Schnittstelle der Stadtwerke Münster
+  stopsArea: 'de:05515:', // nur Haltestellen im Stadtgebiet Münster; '' = alle aus der Schnittstelle
+  depWindow: 3600,       // s, so weit im Voraus werden Abfahrten gezeigt
+  depRefresh: 30000,     // ms zwischen zwei Abfragen
+  depMaxAge: 120000,     // ms, ältere Abfahrten werden nicht mehr angezeigt
+  stopRange: 2000,       // m, so weit voraus wird gesucht
+  styles: {
+    day: 'https://tiles.openfreemap.org/styles/bright',
+    night: 'https://tiles.openfreemap.org/styles/dark'
+  }
+};
+CFG.scale = CFG.limit * 1.25; // Vollausschlag des Balkens, Grenzwert liegt bei 80 %
+const $ = id => document.getElementById(id);
+const show = (el, on) => el.toggleAttribute('hidden', !on);
+const RAD = Math.PI / 180;
+
+const S = { running: false, startAt: 0, fix: null, fixAt: 0, speed: null, heading: 0, headingKnown: false,
+            gpsError: '', mapError: '', motionAt: 0, motionError: '', acc: 0 };
+
+/* ---------- Hell / Dunkel, folgt der Einstellung des Handys ---------- */
+let map = null;
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  document.querySelector('meta[name=theme-color]').content = t === 'day' ? '#EC0016' : '#131821';
+  if (map) map.setStyle(CFG.styles[t], { diff: false }); // danach baut style.load den Haltestellen-Layer neu auf
+}
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+setTheme(darkQuery.matches ? 'night' : 'day');
+darkQuery.addEventListener('change', e => setTheme(e.matches ? 'night' : 'day'));
+
+/* ---------- Karte ---------- */
+function initMap() {
+  if (map) return;
+  if (!window.maplibregl) { S.mapError = 'Karte nicht verfügbar. Internetverbindung prüfen.'; return; }
+  try {
+    map = new maplibregl.Map({
+      container: 'map', style: CFG.styles[document.documentElement.dataset.theme],
+      center: S.fix ? [S.fix.lon, S.fix.lat] : CFG.center, zoom: S.fix ? 16.5 : 12.5, bearing: S.heading,
+      interactive: false, attributionControl: false
+    });
+    S.mapError = '';
+    map.on('error', () => { if (!map.isStyleLoaded()) S.mapError = 'Karte lädt nicht. Internetverbindung prüfen.'; });
+    map.on('style.load', addStopLayers);
+    map.on('idle', () => { S.mapError = ''; });
+    new ResizeObserver(() => map.resize()).observe($('map'));
+  } catch (e) { map = null; S.mapError = 'Karte wird auf diesem Gerät nicht unterstützt.'; }
+}
+function moveMap(first) {
+  if (!map) return;
+  const view = { center: [S.fix.lon, S.fix.lat], bearing: S.heading, zoom: (S.speed || 0) > 15 ? 15.8 : 16.5 };
+  if (first) map.jumpTo(view);
+  else map.easeTo({ ...view, duration: 1000, easing: t => t, essential: true });
+}
+
+/* ---------- GPS ---------- */
+function distance(a, b) {
+  const x = (b.lon - a.lon) * RAD * Math.cos((a.lat + b.lat) / 2 * RAD), y = (b.lat - a.lat) * RAD;
+  return Math.hypot(x, y) * 6371000;
+}
+function bearing(a, b) {
+  const x = (b.lon - a.lon) * Math.cos((a.lat + b.lat) / 2 * RAD), y = b.lat - a.lat;
+  return (Math.atan2(x, y) / RAD + 360) % 360;
+}
+const turn = (a, b) => Math.abs((b - a + 540) % 360 - 180);
+const valid = n => typeof n === 'number' && isFinite(n) && n >= 0;
+
+let anchor = null; // letzter Punkt für die Richtungsbestimmung ohne Kompasskurs
+function onPosition(pos) {
+  const c = pos.coords, prev = S.fix, prevSpeed = S.speed, prevHeading = S.heading;
+  const fix = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, t: pos.timestamp };
+  const dt = prev ? (fix.t - prev.t) / 1000 : 0;
+  if (prev && dt <= 0) return;
+
+  if (valid(c.speed)) S.speed = c.speed;
+  else if (prev && dt < 10) {              // Gerät liefert kein Tempo: aus dem Weg berechnen
+    const d = distance(prev, fix), noise = Math.max(3, Math.min(fix.acc, prev.acc) * .3);
+    S.speed = d < noise ? 0 : d / dt;
+  } else S.speed = null;
+
+  if (!anchor) anchor = fix;
+  if (valid(c.heading) && S.speed > CFG.minHeadingSpeed) { S.heading = c.heading; S.headingKnown = true; anchor = fix; }
+  else if (!valid(c.heading) && distance(anchor, fix) > Math.max(10, fix.acc)) { S.heading = bearing(anchor, fix); S.headingKnown = true; anchor = fix; }
+
+  S.fix = fix; S.fixAt = performance.now(); S.gpsError = '';
+  moveMap(!prev);
+  findNextStop();
+  calibrate(prevSpeed, S.speed, dt, turn(prevHeading, S.heading));
+}
+function onPositionError(e) {
+  if (e.code === 1) S.gpsError = 'Standort nicht erlaubt. Bitte in den Browser-Einstellungen freigeben.';
+}
+
+/* ---------- Haltestellen ----------
+   Nur Name und Lage der Steige. Die Liste wird beim Start
+   geladen und auf dem Gerät für Fahrten ohne Netz zwischengespeichert. */
+let stops = [], stopsState = 'load', next = null, passed = null;
+
+function useStops(list) {
+  stops = list; stopsState = list.length ? 'ok' : 'error';
+  const src = map && map.getSource('stops');
+  if (src) src.setData(stopsGeoJSON());
+  findNextStop();
+}
+function parseStops(json) {
+  return json.features.filter(f => f.geometry && f.properties.lbez && String(f.properties.global_id || '').startsWith(CFG.stopsArea))
+    .map(f => ({
+      id: String(f.properties.nr),
+      station: String(f.properties.global_id).split(':').slice(0, 3).join(':'),
+      name: f.properties.lbez.trim().replace(/ [A-Z]\d?$/, ''), // Steigbezeichnung wie "A" oder "C1" weglassen
+      bay: (f.properties.lbez.trim().match(/ ([A-Z]\d?)$/) || [])[1] || '',
+      lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1]
+    }));
+}
+async function loadStops() {
+  if (!stops.length) try {
+    const saved = JSON.parse(localStorage.getItem('stops-v2'));
+    if (saved && saved.length) useStops(saved);
+  } catch (e) { /* Speicher gesperrt oder leer */ }
+  try {
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 20000);
+    const res = await fetch(CFG.stopsUrl, { signal: ctl.signal });
+    if (!res.ok) throw new Error(res.status);
+    const list = parseStops(await res.json()); clearTimeout(timer);
+    if (!list.length) throw new Error('leer');
+    useStops(list);
+    try { localStorage.setItem('stops-v2', JSON.stringify(list)); } catch (e) { /* ohne Zwischenspeicher weiter */ }
+  } catch (e) {
+    if (!stops.length) stopsState = 'error';
+    setTimeout(loadStops, 30000);
+  }
+}
+const stopsGeoJSON = () => ({ type: 'FeatureCollection', features: stops.map(s => ({
+  type: 'Feature', properties: { id: s.id, name: s.name }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } })) });
+
+function addStopLayers() {
+  if (map.getSource('stops')) return;
+  // Bushaltestellen der Grundkarte ausblenden, sie enthält auch andere Betreiber
+  for (const l of map.getStyle().layers) if (l.id.startsWith('poi'))
+    map.setFilter(l.id, ['all', ...(l.filter ? [l.filter] : []), ['!=', ['get', 'class'], 'bus']]);
+  // Nachts hellt ein CSS-Filter die Karte auf, daher dort entsprechend dunklere Farben
+  const c = document.documentElement.dataset.theme === 'night'
+    ? { yellow: '#6A5A00', green: '#002C20', red: '#6A0009', text: '#64666A', halo: '#080A0E' }
+    : { yellow: '#FFD800', green: '#006A4E', red: '#EC0016', text: '#282D37', halo: '#FFFFFF' };
+  const id = next ? next.id : '';
+  map.addSource('stops', { type: 'geojson', data: stopsGeoJSON() });
+  map.addLayer({ id: 'stops', type: 'circle', source: 'stops', minzoom: 12,
+    paint: { 'circle-radius': 9, 'circle-color': c.yellow, 'circle-stroke-color': c.green, 'circle-stroke-width': 2.5 } });
+  map.addLayer({ id: 'stop-next', type: 'circle', source: 'stops', filter: ['==', ['get', 'id'], id],
+    paint: { 'circle-radius': 14, 'circle-color': c.yellow, 'circle-stroke-color': c.red, 'circle-stroke-width': 4 } });
+  map.addLayer({ id: 'stop-h', type: 'symbol', source: 'stops', minzoom: 12,
+    layout: { 'text-field': 'H', 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-allow-overlap': true, 'text-ignore-placement': true },
+    paint: { 'text-color': c.green } });
+  map.addLayer({ id: 'stop-name', type: 'symbol', source: 'stops', minzoom: 15,
+    layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 13, 'text-anchor': 'top', 'text-offset': [0, 1.1], 'text-max-width': 9 },
+    paint: { 'text-color': c.text, 'text-halo-color': c.halo, 'text-halo-width': 2 } });
+}
+
+/* Lage eines Steigs zum Bus: along = Meter voraus, side = Meter rechts der Fahrtrichtung */
+function relative(s) {
+  const x = (s.lon - S.fix.lon) * RAD * Math.cos(S.fix.lat * RAD) * 6371000, y = (s.lat - S.fix.lat) * RAD * 6371000;
+  const h = S.heading * RAD, sin = Math.sin(h), cos = Math.cos(h);
+  return { s, d: Math.hypot(x, y), along: x * sin + y * cos, side: x * cos - y * sin };
+}
+function cost(r) {                       // klein = nah, geradeaus und auf der rechten Straßenseite
+  if (r.d > CFG.stopRange || r.along < -15 || (r.along < 0 && r.d > 40)) return Infinity;
+  if (Math.abs(r.side) > 40 + .5 * Math.max(0, r.along)) return Infinity;
+  return r.d + 1.5 * Math.abs(r.side) + (r.side < -3 ? 30 : 0);
+}
+function findNextStop() {
+  if (!S.fix || !S.headingKnown || !stops.length) return;
+  if (passed && relative(passed).d > 200) passed = null;
+  if (next) {                            // am eigenen Steig vorbei: übrige Steige derselben Haltestelle überspringen
+    const r = relative(next);
+    if (r.along < -15 && r.d < 80 && r.side > -5) passed = next;
+  }
+  let best = null, bestCost = Infinity, keep = Infinity;
+  for (const s of stops) {
+    if (passed && s.station === passed.station) continue;
+    const c = cost(relative(s));
+    if (c < bestCost) { best = s; bestCost = c; }
+    if (next && s.id === next.id) keep = c;
+  }
+  if (keep < Infinity && bestCost > keep * .8) best = stops.find(s => s.id === next.id); // Anzeige ruhig halten
+  if ((best && best.id) !== (next && next.id) && map && map.getLayer('stop-next'))
+    map.setFilter('stop-next', ['==', ['get', 'id'], best ? best.id : '']);
+  next = best;
+}
+function renderStop(live) {
+  let name = '––', dist = '', label = 'Nächste Haltestelle';
+  if (stopsState !== 'ok') name = stopsState === 'load' ? 'Wird geladen …' : 'Nicht verfügbar';
+  else if (!live) name = 'Kein GPS';
+  else if (!S.headingKnown) name = 'Ab Fahrtbeginn';
+  else if (!next) name = 'Keine voraus';
+  else {
+    const d = relative(next).d;
+    name = next.name;
+    if (d < 25) label = 'Haltestelle';
+    else dist = d < 995 ? Math.round(d / 10) * 10 + ' m' : nf.format(d / 1000) + ' km';
+  }
+  text($('stoplabel'), label); text($('stopdist'), dist);
+  const el = $('stopname');
+  if (el.textContent !== name) {         // lange Namen verkleinern statt abschneiden
+    el.textContent = name; el.style.whiteSpace = '';
+    for (let px = 23; el.style.fontSize = px + 'px', px > 15 && el.scrollWidth > el.clientWidth; px--);
+    if (el.scrollWidth > el.clientWidth) el.style.whiteSpace = 'normal'; // sehr lange Namen auf zwei Zeilen
+  }
+}
+
+/* ---------- Live-Abfahrten ----------
+   Werden für alle Steige der ermittelten Haltestelle laufend abgefragt und nur
+   angezeigt. In der Datei und auf dem Gerät wird davon nichts gespeichert. */
+const D = { station: '', bays: new Map(), okAt: 0, okClock: '', askedAt: -1e9, busy: null, partial: false, failed: false };
+
+async function loadDepartures(station) {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 15000);
+  D.busy = ctl; D.askedAt = performance.now();
+  const bays = stops.filter(s => s.station === station);
+  const results = await Promise.allSettled(bays.map(async s => {
+    const res = await fetch(`${CFG.stopsUrl}/${encodeURIComponent(s.id)}/abfahrten?sekunden=${CFG.depWindow}`, { signal: ctl.signal, cache: 'no-store' });
+    if (!res.ok) throw new Error(res.status);
+    const list = await res.json();
+    if (!Array.isArray(list)) throw new Error('Format');
+    return list.filter(d => d.einsteigeverbot !== 'true' && d.einsteigeverbot !== true).map(d => ({
+      line: String(d.linientext || '?'), dest: String(d.richtungstext || ''), bay: d.abfahrtssteigtext || s.bay,
+      at: Number(d.tatsaechliche_abfahrtszeit || d.abfahrtszeit), late: Math.round((Number(d.delay) || 0) / 60)
+    }));
+  }));
+  clearTimeout(timer);
+  if (D.busy !== ctl) return;            // inzwischen gilt eine andere Haltestelle
+  D.busy = null;
+  const good = results.filter(x => x.status === 'fulfilled').length;
+  D.failed = !good;
+  if (!good) return;
+  D.bays = new Map(results.map((x, i) => [bays[i].id, x.status === 'fulfilled' ? x.value : []]));
+  D.partial = good < bays.length; D.okAt = performance.now();
+  D.okClock = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+}
+function updateDepartures(now, live) {
+  const station = next && S.headingKnown ? next.station : '';
+  if (station !== D.station) {
+    if (D.busy) D.busy.abort();
+    Object.assign(D, { station, bays: new Map(), okAt: 0, askedAt: -1e9, busy: null, partial: false, failed: false });
+  }
+  if (station && live && !D.busy && now - D.askedAt > (D.failed ? 10000 : CFG.depRefresh)) loadDepartures(station);
+
+  const fresh = D.okAt && now - D.okAt < CFG.depMaxAge, clock = Date.now() / 1000;
+  const max = Math.max(1, Math.floor($('deplist').clientHeight / 38));
+  const list = fresh ? [...D.bays.values()].flat().filter(d => d.at > clock - 15).sort((a, b) => a.at - b.at).slice(0, max) : [];
+  let note = '';
+  if (!station || !live) note = 'Noch keine Haltestelle ermittelt';
+  else if (!fresh) note = D.failed || D.okAt ? 'Abfahrten nicht verfügbar' : 'Wird geladen …';
+  else if (!list.length) note = 'Keine Abfahrten in der nächsten Stunde';
+  text($('depinfo'), fresh && !note ? (D.partial ? 'unvollständig, ' : '') + 'Stand ' + D.okClock : '');
+
+  const rows = note ? [[['note', note]]] : list.map(d => {
+    const min = Math.floor((d.at - clock) / 60);
+    return [['line', d.line], ['dest', d.dest], ['bay', d.bay], ['late', d.late > 0 ? '+' + d.late : d.late < 0 ? '−' + -d.late : ''], ['due', min < 1 ? 'jetzt' : min + ' min']];
+  });
+  const key = JSON.stringify([rows, max]);
+  if (key === $('deplist').dataset.key) return;   // nur bei Änderungen neu zeichnen
+  $('deplist').dataset.key = key;
+  $('deplist').style.gridTemplateRows = `repeat(${max}, minmax(0, 1fr))`;
+  $('deplist').replaceChildren(...rows.map(cells => {
+    const li = document.createElement('li');
+    if (note) { li.className = 'note'; li.textContent = note; return li; }
+    for (const [cls, value] of cells) {
+      const el = document.createElement('span'); el.className = cls; el.textContent = value; li.append(el);
+    }
+    return li;
+  }));
+}
+
+/* ---------- Beschleunigung ----------
+   Schwerkraft liefert die Senkrechte. "Vorne" ist zunächst die vom Display
+   abgewandte Seite; eine seitlich gedrehte Halterung wird durch Vergleich mit
+   den Tempoänderungen aus dem GPS während der Fahrt automatisch ausgeglichen. */
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const M = { g: null, t: 0, bias: [0, 0], sum: [0, 0], n: 0, corr: [0, 0], w: 0, yaw: 0 };
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+
+function onMotion(e) {
+  const i = e.accelerationIncludingGravity, l = e.acceleration;
+  if (!i || i.x === null || i.y === null || i.z === null) return;
+  const k = isIOS ? -1 : 1;              // iOS meldet beide Werte mit umgekehrtem Vorzeichen
+  const total = [i.x * k, i.y * k, i.z * k];
+  const lin = l && l.x !== null && l.y !== null && l.z !== null ? [l.x * k, l.y * k, l.z * k] : null;
+  feedMotion(total, lin, performance.now());
+}
+function feedMotion(total, lin, now) {
+  const dt = Math.min(.2, M.t ? (now - M.t) / 1000 : .02); M.t = now;
+  const raw = lin ? total.map((v, j) => v - lin[j]) : total;
+  if (!M.g) M.g = raw.slice();
+  const kg = 1 - Math.exp(-dt / (lin ? .5 : 8));
+  M.g = M.g.map((v, j) => v + (raw[j] - v) * kg);
+  if (!lin) lin = total.map((v, j) => v - M.g[j]);
+
+  const G = Math.hypot(...M.g); if (G < 5) return;
+  const u = M.g.map(v => v / G);
+  let f = [0, 1, -1]; const s = dot(f, u);
+  f = f.map((v, j) => v - s * u[j]);
+  const F = Math.hypot(...f); if (F < .2) return;
+  f = f.map(v => v / F);
+  const r = [f[1]*u[2] - f[2]*u[1], f[2]*u[0] - f[0]*u[2], f[0]*u[1] - f[1]*u[0]];
+  let h = [dot(lin, f), dot(lin, r)];
+
+  // Nullpunkt im Stand nachführen
+  if (S.speed !== null && S.speed < .3 && now - S.fixAt < 2000 && Math.hypot(...h) < .3) {
+    const kb = 1 - Math.exp(-dt / 3);
+    M.bias = M.bias.map((b, j) => b + (h[j] - b) * kb);
+  }
+  h = h.map((v, j) => v - M.bias[j]);
+  M.sum[0] += h[0]; M.sum[1] += h[1]; M.n++;
+
+  const a = h[0] * Math.cos(M.yaw) + h[1] * Math.sin(M.yaw);
+  S.acc += (a - S.acc) * (1 - Math.exp(-dt / CFG.smooth));
+  S.motionAt = now;
+}
+function calibrate(v0, v1, dt, turned) {
+  const n = M.n, m = [M.sum[0] / n, M.sum[1] / n];
+  M.sum = [0, 0]; M.n = 0;
+  if (!n || v0 === null || v1 === null || dt < .5 || dt > 3 || turned > 5 * dt) return;
+  const ag = (v1 - v0) / dt;
+  if (Math.abs(ag) < .3 || Math.abs(ag) > 5) return;
+  M.corr = M.corr.map((c, j) => c * .99 + ag * m[j]); M.w = M.w * .99 + ag * ag;
+  const q = Math.hypot(...M.corr) / M.w, yaw = Math.atan2(M.corr[1], M.corr[0]);
+  if (M.w > 5 && q > .5 && q < 1.5 && Math.abs(yaw) < 70 * RAD) M.yaw = yaw;
+}
+
+/* ---------- Anzeige ---------- */
+for (const x of [-CFG.limit, 0, CFG.limit]) {
+  const i = document.createElement('i');
+  i.style.left = 50 + x / CFG.scale * 50 + '%'; if (!x) i.className = 'zero';
+  $('track').append(i);
+}
+const text = (el, s) => { if (el.textContent !== s) el.textContent = s; };
+const nf = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+let lastText = 0;
+function render(now) {
+  requestAnimationFrame(render);
+  if (!S.running) return;
+  const motion = S.motionAt && now - S.motionAt < 1500, a = motion ? S.acc : 0, abs = Math.abs(a);
+  const over = abs >= CFG.limit;
+  $('fill').style.transform = `scaleX(${Math.max(-1, Math.min(1, a / CFG.scale))})`;
+  $('fill').style.background = over ? 'var(--strong)' : 'var(--ok)';
+
+  if (now - lastText < 200) return;      // Ziffern ruhig halten
+  lastText = now;
+  text($('over'), motion && over ? 'unangenehm' : '');
+  if (motion) {
+    text($('word'), abs < CFG.dead ? 'Gleichmäßig' : a < 0 ? 'Bremsen' : 'Beschleunigen');
+    text($('a'), abs < .05 ? '0,0' : (a < 0 ? '−' : '+') + nf.format(abs));
+  } else {
+    text($('a'), '––');
+    text($('word'), S.motionError || (now - S.startAt > 3000 ? 'Kein Bewegungssensor' : 'Sensor startet …'));
+  }
+
+  const live = S.fix && now - S.fixAt < CFG.gpsTimeout;
+  text($('v'), live && S.speed !== null ? String(Math.round(S.speed * 3.6)) : '––');
+  renderStop(live);
+  updateDepartures(now, live);
+  text($('gps'), live ? `GPS ±${Math.round(S.fix.acc)} m` : 'Kein GPS');
+  show($('arrow'), !!S.fix);
+  $('arrow').style.opacity = live ? 1 : .45;
+  const msg = S.gpsError || (!live ? (S.fix ? 'GPS-Signal verloren' : 'Position wird gesucht …') : S.mapError);
+  text($('mapmsg'), msg); show($('mapmsg'), !!msg);
+}
+requestAnimationFrame(render);
+
+/* ---------- Start ---------- */
+async function keepAwake() {
+  try { if (S.running && document.visibilityState === 'visible') await navigator.wakeLock.request('screen'); } catch (e) { /* nicht unterstützt */ }
+}
+document.addEventListener('visibilitychange', keepAwake);
+
+function begin() { S.running = true; S.startAt = performance.now(); show($('intro'), false); initMap(); loadStops(); keepAwake(); }
+
+if (!window.isSecureContext) {
+  $('warn').textContent = 'Diese Seite läuft ohne HTTPS. Standort und Sensoren sind deshalb vom Browser gesperrt.';
+  show($('warn'), true);
+}
+$('start').onclick = async () => {
+  $('start').disabled = true;
+  try {                                  // iOS verlangt die Abfrage direkt im Tipp-Ereignis
+    if (window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function' &&
+        await DeviceMotionEvent.requestPermission() !== 'granted') S.motionError = 'Sensor nicht erlaubt';
+  } catch (e) { S.motionError = 'Sensor nicht erlaubt'; }
+  addEventListener('devicemotion', onMotion);
+  begin();
+  if (navigator.geolocation) navigator.geolocation.watchPosition(onPosition, onPositionError, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+  else S.gpsError = 'Dieser Browser liefert keinen Standort.';
+};
+
+/* Karte nachladen, sobald die Bibliothek da ist */
+function loadMapLibrary() {
+  const el = document.createElement('script');
+  el.src = 'https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js';
+  el.onload = () => { if (S.running) initMap(); };
+  el.onerror = () => { el.remove(); if (S.running) S.mapError = 'Karte nicht verfügbar. Internetverbindung prüfen.'; setTimeout(loadMapLibrary, 15000); };
+  document.head.append(el);
+}
+loadMapLibrary();
+</script>
+</body>
+</html>
